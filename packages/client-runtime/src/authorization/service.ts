@@ -2,6 +2,7 @@ import { msg } from "gt-i18n";
 import { translatableDetail } from "../errors/translatable.ts";
 import {
   AuthAccessTokenType,
+  type AuthAccessTokenResult,
   connectDeviceVerificationCode,
   type ClientConnectionMethod,
   EnvironmentId,
@@ -12,6 +13,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
 import {
   exchangeRemoteDpopAccessToken,
+  migrateRemoteDpopKey,
   type RemoteEnvironmentAuthError,
   resolveDirectBearerWebSocketConnection,
   resolveRemoteDpopWebSocketConnectionUrl,
@@ -582,6 +584,7 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
   const directDpopToken = Effect.fn("clientRuntime.connection.remote.directDpopToken")(function* (
     connection: DirectDpopConnection,
     rejectedAccessToken?: string,
+    canMigrateKey = false,
   ) {
     return yield* directTokenLocks.withLock(
       connection.connectionId,
@@ -590,7 +593,80 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
         if (Option.isNone(stored) || stored.value._tag !== "DpopConnectionCredential") {
           return yield* credentialMissingError(connection.connectionId);
         }
-        const current = stored.value;
+        let current = stored.value;
+        if (
+          canMigrateKey &&
+          current.proofKeyThumbprint === undefined &&
+          signer.protectedThumbprint !== undefined
+        ) {
+          const proofKeyThumbprint = yield* signer.protectedThumbprint.pipe(
+            Effect.mapError(proofError(msg("Could not load the protected desktop identity."))),
+          );
+          const createProof = (url: string, accessToken?: string) =>
+            signer
+              .createProof({
+                method: "POST",
+                url,
+                proofKeyThumbprint,
+                ...(accessToken !== undefined ? { accessToken } : {}),
+              })
+              .pipe(
+                Effect.mapError(
+                  proofError(msg("Could not create the environment authorization proof.")),
+                ),
+              );
+          // Recover a migration whose response/catalog write was lost before touching IndexedDB.
+          const recovery = yield* exchangeRemoteDpopAccessToken({
+            httpBaseUrl: connection.httpBaseUrl,
+            credential: current.accessToken,
+            credentialType: AuthAccessTokenType,
+            dpopProof: yield* createProof(
+              environmentEndpointUrl(connection.httpBaseUrl, "/oauth/token"),
+            ),
+          }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.result);
+          if (
+            Result.isFailure(recovery) &&
+            !(
+              recovery.failure._tag === "EnvironmentAuthInvalidError" &&
+              recovery.failure.reason === "invalid_credential"
+            )
+          ) {
+            return yield* mapRemoteDpopEnvironmentError(recovery.failure, "direct");
+          }
+          let access: AuthAccessTokenResult;
+          if (Result.isSuccess(recovery)) {
+            access = recovery.success;
+          } else {
+            const url = environmentEndpointUrl(connection.httpBaseUrl, "/oauth/device-key");
+            const replacementProof = yield* createProof(url, current.accessToken);
+            const previousProof = yield* signer
+              .createProof({ method: "POST", url, accessToken: replacementProof })
+              .pipe(
+                Effect.mapError(
+                  proofError(
+                    msg(
+                      "Could not authorize the desktop identity migration with the existing key.",
+                    ),
+                  ),
+                ),
+              );
+            access = yield* migrateRemoteDpopKey({
+              httpBaseUrl: connection.httpBaseUrl,
+              accessToken: current.accessToken,
+              previousProof,
+              replacementProof,
+            }).pipe(
+              Effect.provideService(HttpClient.HttpClient, httpClient),
+              Effect.mapError((error) => mapRemoteDpopEnvironmentError(error, "direct")),
+            );
+          }
+          current = new DpopConnectionCredential({
+            accessToken: access.access_token,
+            expiresAtEpochMs: (yield* Clock.currentTimeMillis) + access.expires_in * 1_000,
+            proofKeyThumbprint,
+          });
+          yield* credentials.put(connection.connectionId, current);
+        }
         const now = yield* Clock.currentTimeMillis;
         if (
           current.accessToken !== rejectedAccessToken &&
@@ -602,6 +678,9 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
           .createProof({
             method: "POST",
             url: environmentEndpointUrl(connection.httpBaseUrl, "/oauth/token"),
+            ...(current.proofKeyThumbprint !== undefined
+              ? { proofKeyThumbprint: current.proofKeyThumbprint }
+              : {}),
           })
           .pipe(
             Effect.mapError(
@@ -619,6 +698,7 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
           Effect.withSpan("environment.authorization.directRenewal"),
         );
         const renewed = new DpopConnectionCredential({
+          ...current,
           accessToken: access.access_token,
           expiresAtEpochMs: (yield* Clock.currentTimeMillis) + access.expires_in * 1_000,
         });
@@ -637,6 +717,9 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
       accessToken: credential.accessToken,
       expiresAtEpochMs: credential.expiresAtEpochMs,
       directConnection: connection,
+      ...(credential.proofKeyThumbprint !== undefined
+        ? { proofKeyThumbprint: credential.proofKeyThumbprint }
+        : {}),
     }) as const;
 
   const authorizeDirectDpop = Effect.fn("clientRuntime.connection.remote.authorizeDirectDpop")(
@@ -656,7 +739,12 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
           accessToken: credential.accessToken,
           createProof: (proof) =>
             signer
-              .createProof(proof)
+              .createProof({
+                ...proof,
+                ...(credential.proofKeyThumbprint !== undefined
+                  ? { proofKeyThumbprint: credential.proofKeyThumbprint }
+                  : {}),
+              })
               .pipe(
                 Effect.mapError(
                   proofError(msg("Could not create the websocket authorization proof.")),
@@ -665,7 +753,11 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
           clientMetadata: presentation.metadata,
           connectionMethod: "direct",
         }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.result);
-      let credential = yield* directDpopToken(connection);
+      let credential = yield* directDpopToken(
+        connection,
+        undefined,
+        descriptor.capabilities.accessTokenKeyMigration === true,
+      );
       let socket = yield* openSocket(credential);
       // A token the host refuses before its expiry, such as after a clock jump, renews once.
       if (

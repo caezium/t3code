@@ -549,6 +549,7 @@ export class EnvironmentAuth extends Context.Service<
       accessToken: string,
       proofKeyThumbprint: string,
       consumeProof: Effect.Effect<void, ServerAuthInvalidCredentialError | ServerAuthInternalError>,
+      nextProofKeyThumbprint?: string,
     ) => Effect.Effect<
       AuthAccessTokenResult,
       ServerAuthInvalidCredentialError | ServerAuthInternalError
@@ -1155,13 +1156,14 @@ export const make = Effect.gen(function* () {
 
   const renewAccessToken: EnvironmentAuth["Service"]["renewAccessToken"] = Effect.fn(
     "EnvironmentAuth.renewAccessToken",
-  )(function* (accessToken, proofKeyThumbprint, consumeProof) {
+  )(function* (accessToken, proofKeyThumbprint, consumeProof, nextProofKeyThumbprint) {
     const session = yield* sessions
       .renew(accessToken, {
         proofKeyThumbprint,
         ttl: RENEWABLE_ACCESS_TOKEN_TTL,
         renewalWindow: RENEWABLE_SESSION_WINDOW,
         consumeProof,
+        ...(nextProofKeyThumbprint !== undefined ? { nextProofKeyThumbprint } : {}),
       })
       .pipe(
         Effect.mapError((cause) =>

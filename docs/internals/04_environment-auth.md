@@ -43,6 +43,34 @@ model.
   Stored grants are never expanded when scopes split. Auth responses preserve legacy `scopes`
   alongside exact `permissions` so older clients and servers stay compatible.
 
+## Protected desktop pairing identity
+
+New direct pairings from the desktop use a main-process P-256 key, encrypted with Electron
+safeStorage in the desktop state directory, outside Chromium's profile. Only its public thumbprint
+and signed proofs cross the trusted main-window IPC boundary. The private key is never returned to
+the renderer. Unavailable encryption, Linux `basic_text`, and an unreadable existing key fail closed;
+they do not silently replace the identity or downgrade a pairing to bearer authentication.
+
+When both endpoints support `accessTokenKeyMigration`, an existing renewable, plain paired session
+can move from its non-exportable IndexedDB key to the protected key. `POST /oauth/device-key`
+requires two fresh DPoP proofs for that URL: the replacement key signs the saved token's hash, and
+the existing key signs the exact replacement proof's hash. Both signatures and replay identifiers
+are verified before atomically changing the session's stored key binding. The session ID, scopes,
+permissions, and client metadata remain unchanged. Connect approvals, peer links, and nonrenewable
+or bearer sessions are outside this migration.
+
+The old key's access tokens, socket tickets, and live sockets stop authorizing once the binding
+changes. If the migration response was lost, the now-approved key can renew using the still-saved
+old token within the original session's renewal window; the old key cannot redirect that approval
+to another key. Revocation still takes precedence. Retrying the linked migration to the same key
+with fresh proofs is also safe. Sessions predating the stored-binding column retain their signed
+token's binding for ordinary authentication.
+
+The catalog records the selected proof-key thumbprint so direct reconnects and renewals do not open
+IndexedDB. Older hosts retain their existing behavior, and Connect still uses its existing browser
+key. A key lost before any authenticated migration cannot be recovered by this protocol, and loss
+of the native state or its OS encryption credentials still requires recovery outside this mechanism.
+
 ## Non-standard principals
 
 - **Guest links are not sessions.** [GuestShareService](../../apps/server/src/guest/GuestShareService.ts)

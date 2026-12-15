@@ -189,6 +189,126 @@ it.effect("sets the selected browser session cookies through the HTTP route", ()
 );
 
 // The web handler runs on its own runtime, so proofs need wall-clock time.
+it.live(
+  "requires linked old/new proofs to migrate a pairing and rejects substitution and replay",
+  () =>
+    Effect.gen(function* () {
+      const random = yield* SecureRandom.SecureRandom;
+      const secretStore = yield* ServerSecretStore.make;
+      const context = Context.make(SecureRandom.SecureRandom, random).pipe(
+        Context.add(ServerSecretStore.ServerSecretStore, secretStore),
+      );
+      const oldKey = makeDpopKey();
+      const newKey = makeDpopKey();
+      const attacker = makeDpopKey();
+      const iat = Math.floor((yield* DateTime.now).epochMilliseconds / 1000);
+      return yield* Effect.acquireUseRelease(
+        Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
+        (app) =>
+          Effect.promise(async () => {
+            const pairingResponse = await app.handler(
+              postJson(
+                "/api/auth/pairing-token",
+                { scopes: ["orchestration:read"] },
+                { authorization: `Bearer ${DEV_TOKEN}` },
+              ),
+              context,
+            );
+            expect(pairingResponse.status).toBe(200);
+            const pairing = (await pairingResponse.json()) as { credential: string };
+            const tokenRequest = (
+              token: string,
+              key: ReturnType<typeof makeDpopKey>,
+              type = AuthAccessTokenType as string,
+            ) =>
+              new Request("http://127.0.0.1/oauth/token", {
+                method: "POST",
+                headers: {
+                  host: "127.0.0.1",
+                  dpop: key.sign({
+                    method: "POST",
+                    url: "http://127.0.0.1/oauth/token",
+                    token: "",
+                    iat,
+                  }),
+                },
+                body: new URLSearchParams({
+                  grant_type: AuthTokenExchangeGrantType,
+                  subject_token: token,
+                  subject_token_type: type,
+                  requested_token_type: AuthAccessTokenType,
+                }),
+              });
+            const paired = await app.handler(
+              tokenRequest(pairing.credential, oldKey, AuthEnvironmentBootstrapTokenType),
+              context,
+            );
+            expect(paired.status).toBe(200);
+            const original = (await paired.json()) as { access_token: string; scope: string };
+            const url = "http://127.0.0.1/oauth/device-key";
+            const replacement = newKey.sign({
+              method: "POST",
+              url,
+              token: original.access_token,
+              iat,
+            });
+            const previous = oldKey.sign({ method: "POST", url, token: replacement, iat });
+            const migration = (previousProof: string, replacementProof: string) =>
+              app.handler(
+                postJson(
+                  "/oauth/device-key",
+                  {
+                    access_token: original.access_token,
+                    previous_proof: previousProof,
+                    replacement_proof: replacementProof,
+                  },
+                  { host: "127.0.0.1" },
+                ),
+                context,
+              );
+            expect(
+              (
+                await migration(
+                  previous,
+                  attacker.sign({ method: "POST", url, token: original.access_token, iat }),
+                )
+              ).status,
+            ).toBe(401);
+            expect(
+              (
+                await migration(
+                  attacker.sign({ method: "POST", url, token: replacement, iat }),
+                  replacement,
+                )
+              ).status,
+            ).toBe(401);
+            const migrated = await migration(previous, replacement);
+            expect(migrated.status).toBe(200);
+            expect(await migrated.json()).toMatchObject({
+              token_type: "DPoP",
+              scope: original.scope,
+            });
+            expect((await migration(previous, replacement)).status).toBe(401);
+            expect(
+              (await app.handler(tokenRequest(original.access_token, oldKey), context)).status,
+            ).toBe(401);
+            // Even if the reply is lost, only the now-approved key can renew using the saved old token.
+            expect(
+              (await app.handler(tokenRequest(original.access_token, newKey), context)).status,
+            ).toBe(200);
+            expect(
+              (await app.handler(tokenRequest(original.access_token, attacker), context)).status,
+            ).toBe(401);
+          }),
+        (app) => Effect.promise(() => app.dispose()),
+      );
+    }).pipe(
+      Effect.provide(
+        layerConfig.pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      ),
+    ),
+);
+
 it.live("checks token-endpoint DPoP proofs without writing replay state", () =>
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;

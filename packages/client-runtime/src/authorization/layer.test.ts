@@ -129,6 +129,7 @@ const makeHarness = Effect.fn("TestRemoteAuthorization.makeHarness")(function* (
   readonly clerkToken?: ClientCapabilities.CloudSession["Service"]["clerkToken"];
   readonly credentials?: ReadonlyArray<readonly [string, ConnectionCredential]>;
   readonly directWebSocketHeaders?: boolean;
+  readonly protectedThumbprint?: string;
 }) {
   const tokens = yield* Ref.make(
     new Map(
@@ -151,6 +152,7 @@ const makeHarness = Effect.fn("TestRemoteAuthorization.makeHarness")(function* (
       readonly method: string;
       readonly url: string;
       readonly accessToken?: string;
+      readonly proofKeyThumbprint?: string;
     }>
   >([]);
   const fetch = recordedFetch(input.responses, input.descriptor);
@@ -180,6 +182,9 @@ const makeHarness = Effect.fn("TestRemoteAuthorization.makeHarness")(function* (
   });
   const signer = ManagedRelay.ManagedRelayDpopSigner.of({
     thumbprint: Ref.get(thumbprint),
+    ...(input.protectedThumbprint === undefined
+      ? {}
+      : { protectedThumbprint: Effect.succeed(input.protectedThumbprint) }),
     createProof: (proofInput) =>
       Ref.update(proofInputs, (current) => [...current, proofInput]).pipe(
         Effect.as(`proof:${proofInput.url}`),
@@ -355,6 +360,68 @@ describe("RemoteEnvironmentAuthorization", () => {
           : ["/.well-known/t3/environment", "/api/auth/websocket-ticket/rpc"],
       );
     }),
+  );
+
+  it.effect.each([false, true])(
+    "protects an existing pairing (recovering a lost migration reply: %s)",
+    (recovering) =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          protectedThumbprint: "native-key",
+          descriptor: {
+            ...DESCRIPTOR,
+            capabilities: { ...DESCRIPTOR.capabilities, accessTokenKeyMigration: true },
+          },
+          credentials: [
+            [
+              "direct-1",
+              new DpopConnectionCredential({
+                accessToken: "old-token",
+                expiresAtEpochMs: Number.MAX_SAFE_INTEGER,
+              }),
+            ],
+          ],
+          responses: [
+            ...(recovering ? [] : [authInvalid()]),
+            accessToken("native-token"),
+            websocketTicket("native-ticket"),
+          ],
+        });
+        const [authorized, stored] = yield* Effect.gen(function* () {
+          const auth = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
+          const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
+          const authorized = yield* auth.authorizeDirectDpop({
+            expectedEnvironmentId: ENVIRONMENT_ID,
+            connectionId: "direct-1",
+            httpBaseUrl: ENDPOINT.httpBaseUrl,
+            wsBaseUrl: ENDPOINT.wsBaseUrl,
+          });
+          return [authorized, yield* credentials.get("direct-1")] as const;
+        }).pipe(Effect.provide(harness.layer));
+        expect(authorized.httpAuthorization).toMatchObject({
+          accessToken: "native-token",
+          proofKeyThumbprint: "native-key",
+        });
+        expect(Option.getOrThrow(stored)).toMatchObject({
+          accessToken: "native-token",
+          proofKeyThumbprint: "native-key",
+        });
+        const proofs = yield* Ref.get(harness.proofInputs);
+        expect(proofs[0]).toMatchObject({
+          proofKeyThumbprint: "native-key",
+          url: `${ENDPOINT.httpBaseUrl}/oauth/token`,
+        });
+        if (!recovering) {
+          expect(proofs[1]).toMatchObject({
+            proofKeyThumbprint: "native-key",
+            accessToken: "old-token",
+          });
+          expect(proofs[2]).not.toHaveProperty("proofKeyThumbprint");
+          expect(proofs[2]?.accessToken).toBe(`proof:${ENDPOINT.httpBaseUrl}/oauth/device-key`);
+        }
+        for (const proof of proofs.slice(-2)) expect(proof.proofKeyThumbprint).toBe("native-key");
+        expect(yield* Ref.get(harness.bootstrapCalls)).toBe(0);
+      }),
   );
 
   it.effect("renews an expired direct DPoP token with the host and keeps the renewal", () =>

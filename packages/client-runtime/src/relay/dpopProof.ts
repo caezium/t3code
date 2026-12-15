@@ -104,6 +104,14 @@ export const layerSigner = <E, R>(options: {
           const creationError = (cause: unknown) =>
             new ManagedRelayDpopProofCreationError({ method: input.method, url: input.url, cause });
           const loaded = yield* loadKey.pipe(Effect.mapError(creationError));
+          if (
+            input.proofKeyThumbprint !== undefined &&
+            input.proofKeyThumbprint !== loaded.thumbprint
+          ) {
+            return yield* creationError(
+              "The saved identity does not match the available signing key.",
+            );
+          }
           return yield* createProof({ ...input, key: loaded.key }).pipe(
             Effect.provideService(SecureRandom.SecureRandom, random),
             Effect.provideService(Digest.Digest, digest),

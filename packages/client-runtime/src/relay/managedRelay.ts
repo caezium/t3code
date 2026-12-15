@@ -58,12 +58,14 @@ export interface ManagedRelayDpopProofInput {
   readonly method: HttpMethod.HttpMethod;
   readonly url: string;
   readonly accessToken?: string;
+  /** Selects a saved direct-pairing identity; absent for T3 Connect's existing signer. */
+  readonly proofKeyThumbprint?: string;
 }
 
 export class ManagedRelayDpopKeyLoadError extends Schema.TaggedError<ManagedRelayDpopKeyLoadError>()(
   "ManagedRelayDpopKeyLoadError",
   {
-    keyStore: Schema.Literals(["expo-secure-store", "indexed-db"]),
+    keyStore: Schema.Literals(["expo-secure-store", "indexed-db", "desktop-protected"]),
     cause: Schema.Defect(),
   },
 ) {
@@ -364,6 +366,8 @@ export class ManagedRelayDpopSigner extends Context.Service<
   ManagedRelayDpopSigner,
   {
     readonly thumbprint: Effect.Effect<string, ManagedRelayDpopKeyLoadError>;
+    /** Available on desktop for direct pairings without changing existing Connect approvals. */
+    readonly protectedThumbprint?: Effect.Effect<string, ManagedRelayDpopKeyLoadError>;
     readonly createProof: (
       input: ManagedRelayDpopProofInput,
     ) => Effect.Effect<string, ManagedRelayDpopProofCreationError>;

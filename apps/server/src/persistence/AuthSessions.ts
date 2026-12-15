@@ -87,6 +87,9 @@ export const ExtendAuthSessionInput = Schema.Struct({
   now: Schema.DateTimeUtcFromString,
   /** When set, only a row whose expiry is at or before this is moved. */
   onlyIfExpiresBy: Schema.optional(Schema.DateTimeUtcFromString),
+  /** Compare the current binding atomically with renewal or authenticated key migration. */
+  proofKeyThumbprint: Schema.optionalKey(Schema.String),
+  nextProofKeyThumbprint: Schema.optionalKey(Schema.String),
 });
 export type ExtendAuthSessionInput = typeof ExtendAuthSessionInput.Type;
 
@@ -365,14 +368,25 @@ export const make = Effect.gen(function* () {
   const extendSessionRows = SqlSchema.findAll({
     Request: ExtendAuthSessionInput,
     Result: Schema.Struct({ sessionId: AuthSessionId }),
-    execute: ({ sessionId, expiresAt, now, onlyIfExpiresBy }) =>
+    execute: ({
+      sessionId,
+      expiresAt,
+      now,
+      onlyIfExpiresBy,
+      proofKeyThumbprint,
+      nextProofKeyThumbprint,
+    }) =>
       sql`
         UPDATE auth_sessions
-        SET expires_at = ${expiresAt}
+        SET expires_at = ${expiresAt},
+            proof_key_thumbprint = COALESCE(${nextProofKeyThumbprint ?? null}, proof_key_thumbprint)
         WHERE session_id = ${sessionId}
           AND revoked_at IS NULL
           AND expires_at > ${now}
           AND (${onlyIfExpiresBy ?? null} IS NULL OR expires_at <= ${onlyIfExpiresBy ?? null})
+          AND (${proofKeyThumbprint ?? null} IS NULL
+            OR proof_key_thumbprint = ${proofKeyThumbprint ?? null}
+            OR proof_key_thumbprint = ${nextProofKeyThumbprint ?? null})
         RETURNING session_id AS "sessionId"
       `,
   });

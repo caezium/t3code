@@ -247,7 +247,17 @@ export class WebSocketSessionRevokedError extends Schema.TaggedError<WebSocketSe
   }
 }
 
+export class SessionProofKeyChangedError extends Schema.TaggedError<SessionProofKeyChangedError>()(
+  "SessionProofKeyChangedError",
+  { sessionId: AuthSessionId },
+) {
+  override get message(): string {
+    return "The session's proof key has changed.";
+  }
+}
+
 export const SessionCredentialInvalidError = Schema.Union([
+  SessionProofKeyChangedError,
   MalformedSessionTokenError,
   InvalidSessionTokenSignatureError,
   InvalidSessionTokenPayloadError,
@@ -422,6 +432,8 @@ export class SessionStore extends Context.Service<
       token: string,
       input: {
         readonly proofKeyThumbprint: string;
+        /** Only after verifying a linked proof from both the existing and replacement keys. */
+        readonly nextProofKeyThumbprint?: string;
         readonly ttl: Duration.Duration;
         readonly renewalWindow: Duration.Duration;
         readonly consumeProof: Effect.Effect<
@@ -917,6 +929,19 @@ const make = Effect.gen(function* () {
         });
       }
 
+      if (claims.jkt !== undefined) {
+        const binding = yield* authSessions
+          .getProofKeyThumbprint({ sessionId: claims.sid })
+          .pipe(
+            Effect.mapError(
+              (cause) => new SessionCredentialVerificationError({ sessionId: claims.sid, cause }),
+            ),
+          );
+        // Sessions issued before migration 090 have no stored binding; their signed claim still applies.
+        if (Option.isSome(binding) && binding.value !== claims.jkt) {
+          return yield* new SessionProofKeyChangedError({ sessionId: claims.sid });
+        }
+      }
       return {
         sessionId: claims.sid,
         token,
@@ -975,7 +1000,21 @@ const make = Effect.gen(function* () {
         Effect.mapError((cause) => new InvalidSessionTokenPayloadError({ cause })),
       );
       // The token's own expiry is ignored here: the session row's expiry is the renewal window.
-      if (claims.rnw !== 1 || claims.jkt !== input.proofKeyThumbprint) {
+      if (
+        claims.rnw !== 1 ||
+        claims.method !== "dpop-access-token" ||
+        claims.jkt === undefined ||
+        (input.nextProofKeyThumbprint !== undefined && claims.jkt !== input.proofKeyThumbprint)
+      ) {
+        return yield* new SessionTokenNotRenewableError({ sessionId: claims.sid });
+      }
+      // Connect approvals, peer links and bearer sessions have different trust/lifetime rules.
+      if (
+        input.nextProofKeyThumbprint !== undefined &&
+        (claims.sub !== "one-time-token" ||
+          claims.method !== "dpop-access-token" ||
+          claims.plk === 1)
+      ) {
         return yield* new SessionTokenNotRenewableError({ sessionId: claims.sid });
       }
       const row = yield* authSessions
@@ -1002,6 +1041,21 @@ const make = Effect.gen(function* () {
           observedAt: now,
         });
       }
+      const binding = yield* authSessions
+        .getProofKeyThumbprint({ sessionId: claims.sid })
+        .pipe(
+          Effect.mapError(
+            (cause) => new SessionCredentialVerificationError({ sessionId: claims.sid, cause }),
+          ),
+        );
+      if (
+        !Option.exists(
+          binding,
+          (key) => key === input.proofKeyThumbprint || key === input.nextProofKeyThumbprint,
+        )
+      ) {
+        return yield* new SessionTokenNotRenewableError({ sessionId: claims.sid });
+      }
       yield* input.consumeProof;
       const expiresAt = DateTime.add(now, { milliseconds: Duration.toMillis(input.ttl) });
       const extended = yield* authSessions
@@ -1009,18 +1063,25 @@ const make = Effect.gen(function* () {
           sessionId: claims.sid,
           expiresAt: DateTime.add(now, { milliseconds: Duration.toMillis(input.renewalWindow) }),
           now,
+          proofKeyThumbprint: input.proofKeyThumbprint,
+          ...(input.nextProofKeyThumbprint !== undefined
+            ? { nextProofKeyThumbprint: input.nextProofKeyThumbprint }
+            : {}),
         })
         .pipe(
           Effect.mapError(
             (cause) => new SessionCredentialIssueError({ sessionId: claims.sid, cause }),
           ),
         );
-      // A revoke can land between the read above and the update.
+      // The row's current key must authorize renewal. This also lets that key recover a migration
+      // response lost before the client saved its new token, even if its old key is now gone.
+      // A revoke or a different key migration can land between the read above and this update.
       if (!extended) {
         return yield* new SessionTokenNotRenewableError({ sessionId: claims.sid });
       }
       const renewedToken = yield* signClaims({
         ...claims,
+        jkt: input.nextProofKeyThumbprint ?? input.proofKeyThumbprint,
         iat: now.epochMilliseconds,
         exp: expiresAt.epochMilliseconds,
       });
@@ -1037,7 +1098,7 @@ const make = Effect.gen(function* () {
         client: toClientMetadata(row.value.client),
         expiresAt,
         scopes: row.value.scopes,
-        proofKeyThumbprint: input.proofKeyThumbprint,
+        proofKeyThumbprint: input.nextProofKeyThumbprint ?? input.proofKeyThumbprint,
       } satisfies IssuedSession;
     },
   );
@@ -1139,6 +1200,18 @@ const make = Effect.gen(function* () {
       });
     }
 
+    if (claims.jkt !== undefined) {
+      const binding = yield* authSessions
+        .getProofKeyThumbprint({ sessionId: claims.sid })
+        .pipe(
+          Effect.mapError(
+            (cause) => new WebSocketTokenVerificationError({ sessionId: claims.sid, cause }),
+          ),
+        );
+      if (Option.isSome(binding) && binding.value !== claims.jkt) {
+        return yield* new SessionProofKeyChangedError({ sessionId: claims.sid });
+      }
+    }
     return {
       sessionId: row.value.sessionId,
       token,
@@ -1291,13 +1364,26 @@ const make = Effect.gen(function* () {
         const nextRemoval = Effect.gen(function* () {
           while (true) {
             const change = yield* PubSub.take(subscription);
-            if (change.type === "clientRemoved" && chain.includes(change.sessionId)) return;
+            const changedId =
+              change.type === "clientRemoved" ? change.sessionId : change.clientSession.sessionId;
+            if (chain.includes(changedId)) return;
           }
         });
         let current = original.value;
         while (true) {
           const rows = yield* Effect.forEach(chain, readRow);
           if (rows.some((row) => Option.isNone(row) || row.value.revokedAt !== null)) return;
+          if (renewalKey !== undefined) {
+            const binding = yield* authSessions
+              .getProofKeyThumbprint({ sessionId: current.sessionId })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new SessionCredentialVerificationError({ sessionId: current.sessionId, cause }),
+                ),
+              );
+            if (Option.isSome(binding) && binding.value !== renewalKey) return;
+          }
           // Renewal moves a session's expiry in place, so the snapshot can be stale.
           const currentRow = rows.at(-1);
           if (currentRow !== undefined && Option.isSome(currentRow)) current = currentRow.value;

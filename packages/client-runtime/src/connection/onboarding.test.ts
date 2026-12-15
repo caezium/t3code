@@ -581,6 +581,47 @@ describe("connection onboarding", () => {
       }).pipe(Effect.provide(layerPairingOnboarding({ grantScopes: scopes }))),
   );
 
+  it.effect.each([false, true])(
+    "uses a protected desktop identity or keeps the pairing code when signing fails (%s)",
+    (fails) => {
+      const calls: Array<{ readonly url: string; readonly init: RequestInit }> = [];
+      return Effect.gen(function* () {
+        const effect = preparePairingRegistration(PAIRING_INPUT);
+        if (fails) {
+          expect((yield* Effect.flip(effect))._tag).toBe("ConnectionBlockedError");
+          expect(calls.filter((call) => call.url.endsWith("/oauth/token"))).toHaveLength(0);
+        } else {
+          expect((yield* effect).credential).toMatchObject({
+            _tag: "DpopConnectionCredential",
+            proofKeyThumbprint: "native-key",
+          });
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            layerPairingOnboarding({ accessTokenRenewal: true }, calls),
+            Layer.succeed(ManagedRelay.ManagedRelayDpopSigner, {
+              thumbprint: Effect.die("No renderer key should be loaded"),
+              protectedThumbprint: Effect.succeed("native-key"),
+              createProof: (input) => {
+                expect(input.proofKeyThumbprint).toBe("native-key");
+                return fails
+                  ? Effect.fail(
+                      new ManagedRelay.ManagedRelayDpopProofCreationError({
+                        method: input.method,
+                        url: input.url,
+                        cause: "storage unavailable",
+                      }),
+                    )
+                  : Effect.succeed("native-proof");
+              },
+            }),
+          ),
+        ),
+      );
+    },
+  );
+
   it.effect.each([
     { name: "a host that renews, with a device key", renews: true, signer: true, dpop: true },
     { name: "a host that renews, without a device key", renews: true, signer: false, dpop: false },

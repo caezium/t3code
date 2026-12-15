@@ -81,7 +81,14 @@ const buildEnvironmentAuthHeaders = Effect.fn("environmentHttpAuth.buildEnvironm
       });
     }
     const proof = yield* signer.value
-      .createProof({ method, url, accessToken: authorization.accessToken })
+      .createProof({
+        method,
+        url,
+        accessToken: authorization.accessToken,
+        ...(authorization.proofKeyThumbprint !== undefined
+          ? { proofKeyThumbprint: authorization.proofKeyThumbprint }
+          : {}),
+      })
       .pipe(
         Effect.mapError(
           (cause) =>

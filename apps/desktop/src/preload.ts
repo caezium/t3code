@@ -201,6 +201,9 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ipcRenderer.invoke(IpcChannels.DISMISS_SNAP_SHOT_ANIMATION_CHANNEL, id),
   acknowledgeSnapShot: (id) => ipcRenderer.invoke(IpcChannels.ACKNOWLEDGE_SNAP_SHOT_CHANNEL, id),
   getConnectionCatalog: () => ipcRenderer.invoke(IpcChannels.GET_CONNECTION_CATALOG_CHANNEL),
+  getDeviceProofThumbprint: () =>
+    ipcRenderer.invoke(IpcChannels.GET_DEVICE_PROOF_THUMBPRINT_CHANNEL),
+  createDeviceProof: (input) => ipcRenderer.invoke(IpcChannels.CREATE_DEVICE_PROOF_CHANNEL, input),
   setConnectionCatalog: (catalog, sshTunnelClaim) =>
     ipcRenderer.invoke(
       IpcChannels.SET_CONNECTION_CATALOG_CHANNEL,

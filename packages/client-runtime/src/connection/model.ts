@@ -155,6 +155,7 @@ export type PreparedHttpAuthorization =
     }
   | {
       readonly _tag: "Dpop";
+      readonly proofKeyThumbprint?: string;
       readonly accessToken: string;
       readonly expiresAtEpochMs: number;
       /** Set when the token renews directly with the host instead of through T3 Connect. */

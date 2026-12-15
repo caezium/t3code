@@ -45,7 +45,7 @@ const layerSessionStore = (
   environmentId = EnvironmentId.make("test-environment"),
 ) =>
   SessionStore.layer.pipe(
-    Layer.provide(SqlitePersistence.layerMemory),
+    Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provide(ServerSecretStore.layer),
     Layer.provide(layerServerEnvironment(environmentId)),
     Layer.provide(layerServerConfig(overrides)),
@@ -86,6 +86,131 @@ const makeDiskSessionStoreLayer = Effect.fn("makeDiskSessionStoreLayer")(functio
 });
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.layer", (it) => {
+  it.effect(
+    "preserves pre-migration-090 sessions whose proof binding is only in their signed token",
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionStore.SessionStore;
+        const sql = yield* SqlClient.SqlClient;
+        const original = yield* sessions.issue(relaySessionInput);
+        yield* sql`UPDATE auth_sessions SET proof_key_thumbprint = NULL WHERE session_id = ${original.sessionId}`;
+        expect((yield* sessions.verify(original.token)).proofKeyThumbprint).toBe(
+          relaySessionInput.proofKeyThumbprint,
+        );
+        const ticket = yield* sessions.issueWebSocketToken(original.sessionId, {
+          proofKeyThumbprint: relaySessionInput.proofKeyThumbprint,
+        });
+        expect((yield* sessions.verifyWebSocketToken(ticket.token)).sessionId).toBe(
+          original.sessionId,
+        );
+      }).pipe(Effect.provide(layerSessionStore())),
+  );
+
+  it.effect.each([
+    "managed-relay-bootstrap",
+    "desktop-bootstrap",
+    "bearer",
+    "nonrenewable",
+    "peer",
+  ] as const)("does not migrate a %s approval through the pairing-key endpoint", (kind) =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore.SessionStore;
+      const original = yield* sessions.issue({
+        subject:
+          kind === "managed-relay-bootstrap" || kind === "desktop-bootstrap"
+            ? kind
+            : "one-time-token",
+        method: kind === "bearer" ? "bearer-access-token" : "dpop-access-token",
+        proofKeyThumbprint: "old-key",
+        ...(kind !== "nonrenewable" ? { renewalWindow: Duration.days(30) } : {}),
+        ...(kind === "peer" ? { peerLink: true } : {}),
+      });
+      const error = yield* Effect.flip(
+        sessions.renew(original.token, {
+          proofKeyThumbprint: "old-key",
+          nextProofKeyThumbprint: "new-key",
+          ttl: Duration.hours(1),
+          renewalWindow: Duration.days(30),
+          consumeProof: Effect.die("Ineligible sessions cannot consume migration proofs"),
+        }),
+      );
+      expect(error._tag).toBe("SessionTokenNotRenewableError");
+      expect((yield* sessions.verify(original.token)).sessionId).toBe(original.sessionId);
+    }).pipe(Effect.provide(layerSessionStore())),
+  );
+
+  it.effect(
+    "migrates a pairing approval once, retries its target, and invalidates the old key",
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionStore.SessionStore;
+        const lifetime = { ttl: Duration.hours(1), renewalWindow: Duration.days(30) };
+        const original = yield* sessions.issue({
+          ...lifetime,
+          subject: "one-time-token",
+          method: "dpop-access-token",
+          proofKeyThumbprint: "old-key",
+          scopes: ["orchestration:read"],
+          client: { label: "Existing approval", deviceType: "desktop" },
+        });
+        const ticket = yield* sessions.issueWebSocketToken(original.sessionId, {
+          proofKeyThumbprint: "old-key",
+        });
+        const invalidated = yield* Deferred.make<void>();
+        const watcher = yield* sessions
+          .awaitInvalidation(original.sessionId, "old-key")
+          .pipe(
+            Effect.andThen(Deferred.succeed(invalidated, undefined)),
+            Effect.forkScoped({ startImmediately: true }),
+          );
+        const migrate = (nextProofKeyThumbprint: string) =>
+          sessions.renew(original.token, {
+            ...lifetime,
+            proofKeyThumbprint: "old-key",
+            nextProofKeyThumbprint,
+            consumeProof: Effect.void,
+          });
+        const migrated = yield* migrate("protected-key");
+        expect(migrated.sessionId).toBe(original.sessionId);
+        expect(migrated.scopes).toEqual(original.scopes);
+        expect(migrated.client).toEqual(original.client);
+        expect((yield* sessions.verify(migrated.token)).proofKeyThumbprint).toBe("protected-key");
+        expect((yield* Effect.flip(sessions.verify(original.token)))._tag).toBe(
+          "SessionProofKeyChangedError",
+        );
+        expect((yield* Effect.flip(sessions.verifyWebSocketToken(ticket.token)))._tag).toBe(
+          "SessionProofKeyChangedError",
+        );
+        yield* Fiber.join(watcher);
+        expect(yield* Deferred.isDone(invalidated)).toBe(true);
+        // A response lost after the database update can be retried, but cannot redirect the approval.
+        expect((yield* migrate("protected-key")).sessionId).toBe(original.sessionId);
+        expect(
+          (yield* sessions.renew(original.token, {
+            ...lifetime,
+            proofKeyThumbprint: "protected-key",
+            consumeProof: Effect.void,
+          })).sessionId,
+        ).toBe(original.sessionId);
+        expect((yield* Effect.flip(migrate("third-key")))._tag).toBe(
+          "SessionTokenNotRenewableError",
+        );
+        expect(
+          (yield* Effect.flip(
+            sessions.renew(original.token, {
+              ...lifetime,
+              proofKeyThumbprint: "old-key",
+              consumeProof: Effect.void,
+            }),
+          ))._tag,
+        ).toBe("SessionTokenNotRenewableError");
+        yield* sessions.revoke(original.sessionId);
+        expect((yield* Effect.flip(migrate("protected-key")))._tag).toBe(
+          "SessionTokenRevokedError",
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerSessionStore())),
+  );
+
   it.effect.each(["revoke", "revokeAllExcept", "replace"] as const)(
     "invalidates every connection for a session on %s and leaves other sessions active",
     (operation) =>

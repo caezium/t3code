@@ -190,14 +190,49 @@ export const preparePairingRegistration = Effect.fn(
   // A key-bound session renews itself, but only on a host that can renew it. The proof is made
   // before the one-time code is sent, so a device that cannot sign keeps the code for bearer.
   const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);
+  const proofKeyThumbprint =
+    descriptor.capabilities.accessTokenRenewal === true &&
+    Option.isSome(signer) &&
+    signer.value.protectedThumbprint !== undefined
+      ? yield* signer.value.protectedThumbprint.pipe(
+          Effect.mapError(
+            () =>
+              new ConnectionBlockedError({
+                reason: "configuration",
+                ...translatableDetail(
+                  msg(
+                    "Could not load the protected desktop identity. The pairing code has not been used.",
+                  ),
+                ),
+              }),
+          ),
+        )
+      : undefined;
   const dpopProof =
     descriptor.capabilities.accessTokenRenewal === true && Option.isSome(signer)
       ? yield* signer.value
           .createProof({
             method: "POST",
             url: environmentEndpointUrl(target.httpBaseUrl, "/oauth/token"),
+            ...(proofKeyThumbprint !== undefined ? { proofKeyThumbprint } : {}),
           })
-          .pipe(Effect.option)
+          .pipe(
+            Effect.asSome,
+            Effect.catch(() =>
+              proofKeyThumbprint === undefined
+                ? Effect.succeedNone
+                : Effect.fail(
+                    new ConnectionBlockedError({
+                      reason: "configuration",
+                      ...translatableDetail(
+                        msg(
+                          "Could not sign with the protected desktop identity. The pairing code has not been used.",
+                        ),
+                      ),
+                    }),
+                  ),
+            ),
+          )
       : Option.none<string>();
   if (Option.isSome(dpopProof)) {
     const access = yield* exchangeRemoteDpopAccessToken({
@@ -216,6 +251,7 @@ export const preparePairingRegistration = Effect.fn(
     return new BearerConnectionRegistration({
       ...route,
       credential: new DpopConnectionCredential({
+        ...(proofKeyThumbprint !== undefined ? { proofKeyThumbprint } : {}),
         accessToken: access.access_token,
         expiresAtEpochMs: (yield* Clock.currentTimeMillis) + access.expires_in * 1_000,
       }),

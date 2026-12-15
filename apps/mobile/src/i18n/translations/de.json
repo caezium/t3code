@@ -14159,7 +14159,14 @@
     " % sollten jetzt verbraucht sein"
   ],
   "7a101aceb8045610": [
-    ["count", "plural", { "one": [["count"], " läuft"], "other": [["count"], " laufen"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " läuft"],
+        "other": [["count"], " laufen"]
+      }
+    ]
   ],
   "ed38905fcb789a13": [
     "Deine Sitzung auf ",
@@ -14177,5 +14184,9 @@
   "8b02d3cdb4d6ac64": "Starte T3 Code dort und verbinde dich neu, um ohne Kopplungscode zu verknüpfen.",
   "c582e63ceef6b938": "Gate-Skript (optional)",
   "88ce790ab2ad728f": "Läuft vor jedem geplanten Lauf. Der Agent startet nur, wenn es mit 0 endet.",
-  "b751a2090c6d9411": "Läuft vor jedem geplanten Lauf. Der Agent startet nur, wenn es mit 0 endet."
+  "b751a2090c6d9411": "Läuft vor jedem geplanten Lauf. Der Agent startet nur, wenn es mit 0 endet.",
+  "66178784cc77f468": "Die geschützte Desktop-Identität konnte nicht geladen werden.",
+  "1ddde486eb7fa075": "Die Migration der Desktop-Identität konnte nicht mit dem vorhandenen Schlüssel autorisiert werden.",
+  "668e47bc304e42c5": "Die geschützte Desktop-Identität konnte nicht geladen werden. Der Kopplungscode wurde nicht verwendet.",
+  "43a143a193c18672": "Mit der geschützten Desktop-Identität konnte nicht signiert werden. Der Kopplungscode wurde nicht verwendet."
 }

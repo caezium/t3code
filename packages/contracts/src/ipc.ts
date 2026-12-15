@@ -1123,6 +1123,24 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
+export const DesktopDeviceProofInput = Schema.Struct({
+  method: Schema.Literals([
+    "GET",
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "HEAD",
+    "OPTIONS",
+    "QUERY",
+    "CONNECT",
+    "TRACE",
+  ]),
+  url: Schema.String.check(Schema.isMaxLength(8192)),
+  accessToken: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16384))),
+});
+export type DesktopDeviceProofInput = typeof DesktopDeviceProofInput.Type;
+
 export interface DesktopBridge {
   isCustomFrontend?: () => boolean;
   restoreBundledFrontend?: () => Promise<void>;
@@ -1173,6 +1191,9 @@ export interface DesktopBridge {
   getLocalEnvironmentBearerToken: () => Promise<string>;
   getClientSettings: () => Promise<ClientSettings | null>;
   setClientSettings: (settings: ClientSettings) => Promise<void>;
+  /** Optional while the web client is served to an older desktop shell. No private material crosses IPC. */
+  getDeviceProofThumbprint?: () => Promise<string>;
+  createDeviceProof?: (input: DesktopDeviceProofInput) => Promise<string>;
   getConnectionCatalog: () => Promise<string | null>;
   setConnectionCatalog: (catalog: string, sshTunnelClaim?: string) => Promise<boolean>;
   discoverSshHosts: () => Promise<readonly DesktopDiscoveredSshHost[]>;

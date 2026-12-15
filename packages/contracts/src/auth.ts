@@ -228,6 +228,13 @@ export const AuthClientPresentationMetadata = Schema.Struct({
 });
 export type AuthClientPresentationMetadata = typeof AuthClientPresentationMetadata.Type;
 
+/** Both proofs target /oauth/device-key. The old proof hashes the new proof; the new proof hashes the token. */
+export const AuthDpopKeyMigrationRequest = Schema.Struct({
+  access_token: TrimmedNonEmptyString,
+  previous_proof: TrimmedNonEmptyString,
+  replacement_proof: TrimmedNonEmptyString,
+});
+
 export const AuthTokenExchangeRequest = Schema.Struct({
   grant_type: Schema.Literal(AuthTokenExchangeGrantType),
   subject_token: TrimmedNonEmptyString,

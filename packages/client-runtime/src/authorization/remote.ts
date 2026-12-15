@@ -144,6 +144,28 @@ export const exchangeRemoteDpopAccessToken = Effect.fn(
   return response;
 });
 
+export const migrateRemoteDpopKey = Effect.fn("clientRuntime.authorization.migrateRemoteDpopKey")(
+  function* (input: {
+    readonly httpBaseUrl: string;
+    readonly accessToken: string;
+    readonly previousProof: string;
+    readonly replacementProof: string;
+  }) {
+    const client = yield* makeEnvironmentHttpApiGroupClient(input.httpBaseUrl, "auth");
+    return yield* executeEnvironmentHttpRequest(
+      environmentEndpointUrl(input.httpBaseUrl, "/oauth/device-key"),
+      DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
+      client.migrateDeviceKey({
+        payload: {
+          access_token: input.accessToken,
+          previous_proof: input.previousProof,
+          replacement_proof: input.replacementProof,
+        },
+      }),
+    );
+  },
+);
+
 export const bootstrapRemoteBearerSession = Effect.fn(
   "clientRuntime.authorization.bootstrapRemoteBearerSession",
 )(function* (input: {

@@ -1,4 +1,6 @@
 export const PICK_FOLDER_CHANNEL = "desktop:pick-folder";
+export const GET_DEVICE_PROOF_THUMBPRINT_CHANNEL = "desktop:get-device-proof-thumbprint";
+export const CREATE_DEVICE_PROOF_CHANNEL = "desktop:create-device-proof";
 export const TO_LOCAL_BACKEND_PATH_CHANNEL = "desktop:to-local-backend-path";
 export const SET_NOTIFICATION_BADGE_CHANNEL = "desktop:set-notification-badge";
 export const PICK_PROJECT_FAVICON_CHANNEL = "desktop:pick-project-favicon";

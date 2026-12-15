@@ -17281,7 +17281,12 @@
     [
       "count",
       "plural",
-      { "few": "sekundy", "many": "sekund", "one": "sekunda", "other": "sekundy" }
+      {
+        "few": "sekundy",
+        "many": "sekund",
+        "one": "sekunda",
+        "other": "sekundy"
+      }
     ]
   ],
   "ec045fc4902f8611": "Interwał sprawdzania stanu dostawcy",
@@ -24973,5 +24978,9 @@
   "906ff163a619191c": "Użyj zamiast tego kodu parowania",
   "fd57ce952a2aa416": "opcjonalnie",
   "22061727f95c9104": "Skrypt warunku",
-  "b751a2090c6d9411": "Uruchamia się przed każdym zaplanowanym uruchomieniem. Agent startuje tylko, gdy skrypt zakończy się kodem 0."
+  "b751a2090c6d9411": "Uruchamia się przed każdym zaplanowanym uruchomieniem. Agent startuje tylko, gdy skrypt zakończy się kodem 0.",
+  "66178784cc77f468": "Nie udało się wczytać chronionej tożsamości aplikacji komputerowej.",
+  "1ddde486eb7fa075": "Nie udało się autoryzować migracji tożsamości aplikacji komputerowej za pomocą istniejącego klucza.",
+  "668e47bc304e42c5": "Nie udało się wczytać chronionej tożsamości aplikacji komputerowej. Kod parowania nie został użyty.",
+  "43a143a193c18672": "Nie udało się podpisać przy użyciu chronionej tożsamości aplikacji komputerowej. Kod parowania nie został użyty."
 }

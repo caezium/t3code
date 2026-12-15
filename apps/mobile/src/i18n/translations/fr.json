@@ -14166,7 +14166,14 @@
     " % utilisé à ce stade"
   ],
   "7a101aceb8045610": [
-    ["count", "plural", { "one": [["count"], " en cours"], "other": [["count"], " en cours"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " en cours"],
+        "other": [["count"], " en cours"]
+      }
+    ]
   ],
   "ed38905fcb789a13": [
     "Votre session sur ",
@@ -14184,5 +14191,9 @@
   "8b02d3cdb4d6ac64": "Lancez T3 Code dessus, puis reconnectez-vous pour associer sans code d’appairage.",
   "c582e63ceef6b938": "Script de contrôle (facultatif)",
   "88ce790ab2ad728f": "S'exécute avant chaque exécution planifiée. L'agent ne démarre que si le script se termine avec 0.",
-  "b751a2090c6d9411": "S'exécute avant chaque exécution planifiée. L'agent ne démarre que si le script se termine avec 0."
+  "b751a2090c6d9411": "S'exécute avant chaque exécution planifiée. L'agent ne démarre que si le script se termine avec 0.",
+  "66178784cc77f468": "Impossible de charger l’identité protégée de l’application de bureau.",
+  "1ddde486eb7fa075": "Impossible d’autoriser la migration de l’identité de l’application de bureau avec la clé existante.",
+  "668e47bc304e42c5": "Impossible de charger l’identité protégée de l’application de bureau. Le code d’appairage n’a pas été utilisé.",
+  "43a143a193c18672": "Impossible de signer avec l’identité protégée de l’application de bureau. Le code d’appairage n’a pas été utilisé."
 }

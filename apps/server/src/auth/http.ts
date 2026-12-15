@@ -480,6 +480,43 @@ export const layer = HttpApiBuilder.group(
         ),
       )
       .handle(
+        "migrateDeviceKey",
+        Effect.fn("environment.auth.migrateDeviceKey")(
+          function* (args) {
+            yield* annotateEnvironmentRequest(args.endpoint.identifier);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            // Binding the old signature to the exact replacement proof prevents key substitution.
+            const replacement = yield* checkRequestDpopProof({
+              request,
+              proof: args.payload.replacement_proof,
+              expectedAccessToken: args.payload.access_token,
+            });
+            const previous = yield* checkRequestDpopProof({
+              request,
+              proof: args.payload.previous_proof,
+              expectedAccessToken: args.payload.replacement_proof,
+            });
+            yield* appendCredentialResponseHeaders;
+            return yield* serverAuth.renewAccessToken(
+              args.payload.access_token,
+              previous.thumbprint,
+              Effect.andThen(previous.consume, replacement.consume),
+              replacement.thumbprint,
+            );
+          },
+          traceRelayRequest,
+          Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, (error) =>
+            failEnvironmentAuthInvalid(
+              EnvironmentAuth.serverAuthCredentialReason(error),
+              EnvironmentAuth.serverAuthDpopFailureReason(error),
+            ),
+          ),
+          Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
+            failEnvironmentInternal("access_token_issuance_failed", error),
+          ),
+        ),
+      )
+      .handle(
         "webSocketTicket",
         Effect.fn("environment.auth.webSocketTicket")(
           function* (args) {
