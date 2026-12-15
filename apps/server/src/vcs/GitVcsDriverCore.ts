@@ -4270,7 +4270,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   // Refresh a private copy so status reads can save stale stat data without holding index.lock
   // while Git re-hashes files. Hard links and byte-identical swaps can both wake the index watcher.
   let indexRefreshCopies = 0;
-  const saveIndexRefresh = (cwd: string, indexPath: string) => {
+  const saveIndexRefresh = (cwd: string, indexPath: string, env: NodeJS.ProcessEnv) => {
     const stamp = (file: string) => {
       const { dev, ino, size, mtimeNs, ctimeNs } = NodeFS.statSync(file, { bigint: true });
       return { size, mtimeNs, key: `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}` };
@@ -4327,7 +4327,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               "--ignore-submodules",
               "--refresh",
             ],
-            { allowNonZeroExit: true, env: { GIT_INDEX_FILE: copyPath } },
+            { allowNonZeroExit: true, env: { ...env, GIT_INDEX_FILE: copyPath } },
           );
           const refreshed = yield* Effect.try({ try: () => stamp(copyPath), catch: saveFailed });
           // A size change can mean Git dropped an extension.
@@ -4356,16 +4356,76 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     ).pipe(Effect.ignore({ log: "Debug" }));
   };
 
+  // A cancelled clean filter can leave a partial copy in lfs.storage/tmp. Keep those
+  // writes private, but let LFS reuse and publish complete objects in the real store.
+  const statusLfsEnv = Effect.fnUntraced(function* (
+    gitDir: string,
+    storage: string,
+    worktreeRoot: string | null,
+  ) {
+    const objects = path.join(storage, "objects");
+    if (!(yield* fileSystem.exists(objects))) return {};
+    // Keep the temporary files on the objects' volume for atomic renames, but don't
+    // show them as untracked files if the user stores LFS data in the worktree.
+    const inWorktree =
+      worktreeRoot && isPathWithinRoot(worktreeRoot, storage) && !isPathWithinRoot(gitDir, storage);
+    const scratch = yield* fileSystem.makeTempDirectoryScoped({
+      directory: inWorktree ? gitDir : storage,
+      prefix: "t3-status-",
+    });
+    yield* Effect.tryPromise({
+      try: () =>
+        NodeFS.promises.symlink(
+          objects,
+          path.join(scratch, "objects"),
+          hostPlatform === "win32" ? "junction" : "dir",
+        ),
+      catch: (cause) =>
+        new GitCommandError({
+          operation: "GitVcsDriver.statusDetails.linkLfsObjects",
+          command: "link Git LFS objects",
+          cwd: gitDir,
+          detail: "Failed to link Git LFS objects.",
+          cause,
+        }),
+    });
+    // Submodule status inherits Git config. Match only this worktree's Git directory
+    // so a submodule never publishes its objects in the parent repository.
+    const config = path.join(scratch, "config");
+    const quoted = scratch.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\n", "\\n");
+    yield* fileSystem.writeFileString(config, `[lfs]\n  storage = "${quoted}"\n`);
+    const pattern = gitDir
+      .split(path.sep)
+      .join("/")
+      .replace(/[\\*?[]/g, "\\$&");
+    return gitConfigEnv(
+      yield* HostProcess.Environment,
+      `includeIf.gitdir:${pattern}.path`,
+      config,
+      hostPlatform,
+    );
+  });
+
   const readStatusDetailsLocal = Effect.fn("readStatusDetailsLocal")(function* (
     cwd: string,
     options?: GitVcsDriver.GitLocalStatusOptions,
   ) {
     const includeDivergence = options?.includeDivergence !== false;
+    // Read both settings in the existing config query. LFS storage may end in whitespace.
+    const config = yield* runGitStdout(
+      "GitVcsDriver.readConfigValue",
+      cwd,
+      ["config", "--null", "--get-regexp", "^(status\\.showuntrackedfiles|lfs\\.storage)$"],
+      true,
+    ).pipe(Effect.orElseSucceed(() => ""));
+    const configValue = (key: string) =>
+      config
+        .split("\0")
+        .findLast((entry) => entry.startsWith(key + "\n"))
+        ?.slice(key.length + 1);
     // Hidden untracked files could not be committed; `all` stays as configured.
     const untrackedFilesHidden = untrackedFilesHiddenByConfig(
-      yield* readConfigValue(cwd, "status.showUntrackedFiles").pipe(
-        Effect.orElseSucceed(() => null),
-      ),
+      trimAsciiWhitespace(configValue("status.showuntrackedfiles") ?? "") || null,
     );
     const statusArgs = [
       ...WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
@@ -4455,6 +4515,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             Effect.catchTags({ GitCommandError: () => Effect.succeed(null) }),
           );
     const statusCacheKey = repositoryPaths?.gitCommonDir;
+    const env =
+      indexPath && repositoryPaths
+        ? yield* statusLfsEnv(
+            path.dirname(path.resolve(cwd, indexPath)),
+            path.resolve(repositoryPaths.gitCommonDir, configValue("lfs.storage") || "lfs"),
+            repositoryPaths.worktreeRoot,
+          ).pipe(Effect.orElseSucceed(() => ({})))
+        : {};
     const refsGeneration =
       statusCacheKey === undefined ? undefined : currentListRefsGeneration(statusCacheKey);
     const readStatus = executeGitWithStableDiagnostics(
@@ -4462,6 +4530,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       cwd,
       statusArgs,
       {
+        env,
         allowNonZeroExit: true,
         maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
       },
@@ -4477,7 +4546,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "GitVcsDriver.statusDetails.numstat",
         cwd,
         [...WORKSPACE_GIT_HARDENED_CONFIG_ARGS, "diff-index", "-M", "--numstat", "-z", ref, "--"],
-        { allowNonZeroExit: true, maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES },
+        { env, allowNonZeroExit: true, maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES },
       );
     const readWorkingTree = (ref: string) =>
       readNumstat(ref).pipe(
@@ -4528,7 +4597,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             ),
           ),
         ),
-        indexPath ? saveIndexRefresh(cwd, path.resolve(cwd, indexPath)) : Effect.void,
+        indexPath ? saveIndexRefresh(cwd, path.resolve(cwd, indexPath), env) : Effect.void,
       ],
       { concurrency: "unbounded" },
     );
@@ -4758,7 +4827,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       behindCount,
       aheadOfDefaultCount,
     };
-  });
+  }, Effect.scoped);
 
   const statusDetailsLocal: GitVcsDriver.GitVcsDriver["Service"]["statusDetailsLocal"] = Effect.fn(
     "statusDetailsLocal",

@@ -5740,6 +5740,78 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("isolates LFS writes on interrupted and completed status reads", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir("git-[status]-");
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const storage = path.join(cwd, ".git", "custom storage\u00a0");
+        yield* writeTextFile(storage, "tmp/other", "another writer");
+        yield* fs.makeDirectory(path.join(storage, "objects"));
+        yield* git(cwd, ["config", "lfs.storage", path.basename(storage)]);
+        yield* writeTextFile(cwd, ".gitattributes", "README.md filter=lfs-standin\n");
+        // Simulate the two things a clean filter can leave behind, without requiring Git LFS.
+        yield* writeTextFile(
+          cwd,
+          ".git/clean.cjs",
+          [
+            "const fs = require('node:fs');",
+            "const dir = require('node:child_process').execSync('git config -z --get lfs.storage').toString().slice(0, -1);",
+            "const root = require('node:path').resolve('.git', dir);",
+            "fs.mkdirSync(root + '/tmp', { recursive: true });",
+            "fs.writeFileSync(root + '/tmp/' + process.pid, 'partial');",
+            "if (fs.existsSync('.git/pause')) {",
+            "  fs.appendFileSync('.git/pause', 'writing');",
+            "  setTimeout(() => process.exit(1), 10000);",
+            "  return;",
+            "}",
+            "const data = fs.readFileSync(0);",
+            "fs.writeFileSync(root + '/objects/finished', data);",
+            "process.stdout.write(data);",
+          ].join("\n"),
+        );
+        yield* git(cwd, [
+          "config",
+          "filter.lfs-standin.clean",
+          `"${process.execPath}" .git/clean.cjs`,
+        ]);
+        yield* git(cwd, ["config", "filter.lfs-standin.required", "true"]);
+        yield* writeTextFile(cwd, "README.md", "changed\n");
+
+        const pause = path.join(cwd, ".git/pause");
+        yield* fs.writeFileString(pause, "");
+        const writing = yield* Deferred.make<void>();
+        yield* Effect.acquireRelease(
+          Effect.sync(() => NodeFS.watch(pause, () => Deferred.doneUnsafe(writing, Effect.void))),
+          (watcher) => Effect.sync(() => watcher.close()),
+        );
+        const scan = yield* driver.statusDetailsLocal(cwd).pipe(Effect.forkChild);
+        yield* Deferred.await(writing);
+        yield* Fiber.interrupt(scan);
+        assert.sameMembers(yield* fs.readDirectory(storage), ["objects", "tmp"]);
+        assert.deepStrictEqual(yield* fs.readDirectory(path.join(storage, "tmp")), ["other"]);
+
+        yield* fs.remove(pause);
+        const status = yield* driver.statusDetailsLocal(cwd);
+        assert.include(
+          status.workingTree.files.map((file) => file.path),
+          "README.md",
+        );
+        assert.sameMembers(yield* fs.readDirectory(storage), ["objects", "tmp"]);
+        assert.deepStrictEqual(yield* fs.readDirectory(path.join(storage, "tmp")), ["other"]);
+        assert.strictEqual(
+          yield* fs.readFileString(path.join(storage, "tmp/other")),
+          "another writer",
+        );
+        assert.strictEqual(
+          yield* fs.readFileString(path.join(storage, "objects/finished")),
+          "changed\n",
+        );
+      }),
+    );
+
     it.effect("keeps the real index's shared index when it saves an index refresh", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
