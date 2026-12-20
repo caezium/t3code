@@ -12,6 +12,7 @@ import {
   PeerLinkError,
   type PeerLinkName,
   type PeerLinkSummary,
+  type PeerSessionFailure,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
@@ -86,6 +87,10 @@ export interface ResolvedPeerLink {
   readonly token: string;
   /** What the peer said it can do when it answered. */
   readonly capabilities: ExecutionEnvironmentCapabilities;
+  /** Only MCP callers report session setup. A descriptor or thread relay cannot confirm it. */
+  readonly recordSession: (
+    failure: Pick<PeerSessionFailure, "stage" | "reason"> | null,
+  ) => Effect.Effect<void>;
 }
 
 /** What a link's session is called in the peer's Connections, before this environment's label. */
@@ -254,6 +259,34 @@ const make = Effect.gen(function* () {
   const isOwnLoopback = yield* LoopbackHost;
   const disabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
 
+  const clock = yield* Clock.clockWith(Effect.succeed);
+
+  // The storage name identifies a single pairing, even when a replacement keeps
+  // the same environment and address. Keep its transient failures out of lastError.
+  const sessionResults = new Map<string, { order: number; failure?: PeerSessionFailure }>();
+  let nextAttempt = 0;
+  const sessionRecorder = (key: string): ResolvedPeerLink["recordSession"] => {
+    const state = sessionResults.get(key) ?? { order: 0 };
+    sessionResults.set(key, state);
+    const order = ++nextAttempt;
+    return (failure) =>
+      Effect.sync(() => {
+        // A slow timeout must not undo a later successful session (or vice versa).
+        if (order < state.order) return;
+        state.order = order;
+        if (failure === null) {
+          delete state.failure;
+          return;
+        }
+        const now = DateTime.makeUnsafe(clock.currentTimeMillisUnsafe());
+        state.failure = {
+          ...failure,
+          at: DateTime.formatIso(now),
+          expiresAt: DateTime.formatIso(DateTime.add(now, { minutes: 5 })),
+        };
+      });
+  };
+
   /** A fresh name for one link's token; the row records it. */
   const newSecretName = random.randomBytes(16).pipe(
     Effect.map((bytes) => `peer-link-${Hex.encode(bytes)}`),
@@ -264,7 +297,6 @@ const make = Effect.gen(function* () {
   // a redirect could forward them anywhere, including plain http.
   // Their connections look names up through the peer gate, so names the resolver does not
   // answer cannot hold up other outbound requests.
-  const clock = yield* Clock.clockWith(Effect.succeed);
   const peerNameResolver =
     (yield* PeerNameLookup.Resolver) ??
     (yield* Effect.acquireRelease(
@@ -624,6 +656,7 @@ const make = Effect.gen(function* () {
     // Linking again replaces the old token and ends its session there, as unlinking does.
     // A racing link may leave its own behind; it is unused either way.
     if (Option.isSome(previous) && previous.value.secret_name !== secretName) {
+      sessionResults.delete(previous.value.secret_name);
       const token = yield* secrets
         .get(previous.value.secret_name)
         .pipe(Effect.orElseSucceed(() => Option.none()));
@@ -654,9 +687,17 @@ const make = Effect.gen(function* () {
         `.pipe(Effect.ignoreCause({ log: true }), Effect.as({ ...link, label }));
 
   const statusOf = Effect.fn("PeerLinks.statusOf")(function* (
-    link: PeerLink,
+    row: PeerLinkRow,
     now: DateTime.Utc,
-  ): Effect.fn.Return<PeerLinkSummary> {
+  ): Effect.fn.Return<PeerLinkSummary, PeerLinkError> {
+    const link = yield* toLink(row);
+    if (disabled !== undefined) {
+      return {
+        ...link,
+        status: DateTime.isLessThanOrEqualTo(link.expiresAt, now) ? "expired" : "unreachable",
+        lastError: disabled,
+      };
+    }
     if (DateTime.isLessThanOrEqualTo(link.expiresAt, now)) return { ...link, status: "expired" };
     // A race over no addresses never settles.
     if (link.urls.length === 0) return { ...link, status: "unreachable" };
@@ -666,20 +707,25 @@ const make = Effect.gen(function* () {
       ),
     ).pipe(Effect.timeoutOption(LIST_PROBE_TIMEOUT), Effect.orElseSucceed(Option.none));
     if (Option.isNone(answered)) return { ...link, status: "unreachable" };
-    return { ...(yield* withLabel(link, answered.value.label)), status: "reachable" };
+    const current = yield* withLabel(link, answered.value.label);
+    const session = sessionResults.get(row.secret_name);
+    if (
+      session?.failure &&
+      Date.parse(session.failure.expiresAt) <= clock.currentTimeMillisUnsafe()
+    ) {
+      delete session.failure;
+    }
+    return {
+      ...current,
+      status: "reachable",
+      ...(session?.failure && { lastSessionFailure: session.failure }),
+    };
   });
 
   const list: PeerLinks["Service"]["list"] = Effect.gen(function* () {
-    const links = yield* Effect.forEach(yield* readRows, toLink);
+    const rows = yield* readRows;
     const now = yield* DateTime.now;
-    if (disabled !== undefined) {
-      return links.map((link) => ({
-        ...link,
-        status: DateTime.isLessThanOrEqualTo(link.expiresAt, now) ? "expired" : "unreachable",
-        lastError: disabled,
-      }));
-    }
-    return yield* Effect.forEach(links, (link) => statusOf(link, now), {
+    return yield* Effect.forEach(rows, (row) => statusOf(row, now), {
       concurrency: "unbounded",
     });
   });
@@ -741,6 +787,7 @@ const make = Effect.gen(function* () {
       `.pipe(Effect.catch(failStorage));
       let endedThere = false;
       for (const row of deleted) {
+        sessionResults.delete(row.secret_name);
         // Unreadable only skips the revocation; the secret is still removed below.
         const token = yield* secrets
           .get(row.secret_name)
@@ -806,6 +853,7 @@ const make = Effect.gen(function* () {
           message: `The link to ${link.label} lost its credential. Link it again.`,
         });
       }
+      const recordSession = sessionRecorder(row.value.secret_name);
       // The token goes only to an address that still answers as this peer,
       // so one that now answers as another machine never receives it. The
       // addresses race, so a silent one never delays one that answers.
@@ -840,6 +888,7 @@ const make = Effect.gen(function* () {
         url,
         token: new TextDecoder().decode(stored.value),
         capabilities: peer.capabilities,
+        recordSession,
       };
     },
   );

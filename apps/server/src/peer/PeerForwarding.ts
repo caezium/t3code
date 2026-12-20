@@ -316,6 +316,7 @@ const make = Effect.gen(function* () {
           access: link.access,
           expiresAt: DateTime.formatIso(link.expiresAt),
           lastError: link.lastError,
+          ...(link.lastSessionFailure && { lastSessionFailure: link.lastSessionFailure }),
         })),
         notListed: NOT_LISTED,
       };

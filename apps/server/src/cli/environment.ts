@@ -94,10 +94,18 @@ const formatLinks = (links: ReadonlyArray<PeerLinkSummary>) =>
   links.length === 0
     ? "No linked environments.\n"
     : `${links
-        .map(
-          (link) =>
-            `${link.label} (${link.environmentId})\n  ${link.status}, access ${link.access}, expires ${DateTime.formatIso(link.expiresAt)}\n  ${link.urls.join(", ")}${link.lastError === null ? "" : `\n  last error: ${link.lastError}`}`,
-        )
+        .map((link) => {
+          const failure = link.lastSessionFailure;
+          const lines = [
+            `${link.label} (${link.environmentId})`,
+            `  ${link.status}, access ${link.access}, expires ${DateTime.formatIso(link.expiresAt)}`,
+            `  ${link.urls.join(", ")}`,
+          ];
+          if (link.lastError !== null) lines.push(`  last error: ${link.lastError}`);
+          if (failure)
+            lines.push(`  last session: ${failure.stage} (${failure.reason}) at ${failure.at}`);
+          return lines.join("\n");
+        })
         .join("\n\n")}\n`;
 
 export class EnvironmentLinkUsageError extends Schema.TaggedError<EnvironmentLinkUsageError>()(

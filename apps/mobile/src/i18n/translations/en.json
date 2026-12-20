@@ -11192,6 +11192,8 @@
     ]
   ],
   "b76bd86598f18228": "Reachable",
+  "460bf1a377b8e6c9": "The last remote session timed out during startup.",
+  "e8c3df5c0e89e018": "The last remote session failed to start.",
   "4c6b2d924da2c94d": "No environments connected yet.",
   "28494052dfb4647a": [
     "Tap ",

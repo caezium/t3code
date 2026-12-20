@@ -17080,6 +17080,8 @@
       }
     ]
   ],
+  "460bf1a377b8e6c9": "The last remote session timed out during startup.",
+  "e8c3df5c0e89e018": "The last remote session failed to start.",
   "fef2638aa5e797f4": "Show full error",
   "66900542779613c5": ["\"", ["font"], "\" isn't monospace"],
   "dda62607690bac8e": "Code and terminal need a fixed-width font, so the current font was kept.",

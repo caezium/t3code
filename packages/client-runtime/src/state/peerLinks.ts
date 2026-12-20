@@ -4,6 +4,7 @@ import {
   linkOriginIsFenced,
   type OrchestrationV2ThreadShell,
   type PeerLinkSummary,
+  type PeerSessionFailure,
   type PeerLinkThreadInput,
   type ScopedThreadRef,
   type ServerConfig,
@@ -355,7 +356,11 @@ export const threadHandoffClosesComposer = (
 const EXPIRY_WARNING_DAYS = 5;
 
 export type PeerLinkHealth =
-  | { readonly kind: "reachable"; readonly expiresInDays: number | null }
+  | {
+      readonly kind: "reachable";
+      readonly expiresInDays: number | null;
+      readonly lastSessionFailure?: PeerSessionFailure;
+    }
   | { readonly kind: "unreachable"; readonly detail: string | null }
   | { readonly kind: "failing"; readonly detail: string }
   | { readonly kind: "expired" };
@@ -372,7 +377,15 @@ export function peerLinkHealth(link: PeerLinkSummary, now: DateTime.Utc): PeerLi
   if (link.status === "unreachable") return { kind: "unreachable", detail: link.lastError };
   if (link.lastError !== null) return { kind: "failing", detail: link.lastError };
   const days = Math.ceil(Duration.toDays(DateTime.distance(now, link.expiresAt)));
-  return { kind: "reachable", expiresInDays: days <= EXPIRY_WARNING_DAYS ? days : null };
+  // The settings panel can stay open without probing the peer again.
+  const failure = link.lastSessionFailure;
+  return {
+    kind: "reachable",
+    expiresInDays: days <= EXPIRY_WARNING_DAYS ? days : null,
+    ...(failure && Date.parse(failure.expiresAt) > DateTime.toEpochMillis(now)
+      ? { lastSessionFailure: failure }
+      : {}),
+  };
 }
 
 /** A linked machine, and the environment that can get a pairing code from it. */

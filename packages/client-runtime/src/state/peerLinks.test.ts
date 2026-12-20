@@ -23,7 +23,7 @@ import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import type { LinkedThreadView } from "../linkedThread.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { v2MessageRow, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
-import { createPeerLinkEnvironmentAtoms, linkThroughRoutes } from "./peerLinks.ts";
+import { createPeerLinkEnvironmentAtoms, linkThroughRoutes, peerLinkHealth } from "./peerLinks.ts";
 
 // regression: #40544 earlier messages vanished when a linked thread's view opened again
 it.effect(
@@ -170,6 +170,18 @@ const link = (target: string, overrides: Partial<PeerLinkSummary> = {}): PeerLin
 
 describe("linkThroughRoutes", () => {
   it("offers only machines another environment reaches over a full-access link that answers", () => {
+    // A startup warning is advisory. It must age out even if the panel never refetches.
+    const lastSessionFailure = {
+      stage: "initialize",
+      reason: "timeout",
+      at: DateTime.formatIso(now),
+      expiresAt: DateTime.formatIso(DateTime.add(now, { minutes: 5 })),
+    } as const;
+    const open = link("open", { lastSessionFailure });
+    expect(peerLinkHealth(open, now)).toMatchObject({ kind: "reachable", lastSessionFailure });
+    expect(peerLinkHealth(open, DateTime.add(now, { minutes: 5 }))).not.toHaveProperty(
+      "lastSessionFailure",
+    );
     const routes = linkThroughRoutes({
       sourceEnvironmentId: id("source"),
       hosts: [
@@ -177,7 +189,7 @@ describe("linkThroughRoutes", () => {
         {
           environmentId: id("via"),
           links: [
-            link("open"),
+            open,
             link("source"),
             link("supervised", { access: "approval-required" }),
             link("down", { status: "unreachable" }),

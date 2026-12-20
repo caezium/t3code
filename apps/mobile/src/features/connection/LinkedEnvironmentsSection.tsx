@@ -96,6 +96,13 @@ export function LinkedEnvironmentsSection(props: {
               >
                 {status}
               </Text>
+              {health.kind === "reachable" && health.lastSessionFailure ? (
+                <Text className="text-xs text-warning-foreground">
+                  {health.lastSessionFailure.reason === "timeout"
+                    ? gt`The last remote session timed out during startup.`
+                    : gt`The last remote session failed to start.`}
+                </Text>
+              ) : null}
             </View>
           );
         })}

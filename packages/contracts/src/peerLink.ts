@@ -1,7 +1,13 @@
 import * as Schema from "effect/Schema";
 
 import { AuthEnvironmentScope, AuthMcpClientAccess } from "./auth.ts";
-import { EnvironmentId, ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
+import {
+  EnvironmentId,
+  IsoDateTime,
+  ThreadId,
+  TrimmedNonEmptyString,
+  TurnItemId,
+} from "./baseSchemas.ts";
 
 /**
  * A link from this environment to another one (the peer). This environment
@@ -26,9 +32,19 @@ export type PeerLink = typeof PeerLink.Type;
 export const PeerLinkStatus = Schema.Literals(["reachable", "unreachable", "expired"]);
 export type PeerLinkStatus = typeof PeerLinkStatus.Type;
 
+/** A recent failure to start work on a reachable peer. Discovery never opens a session. */
+export const PeerSessionFailure = Schema.Struct({
+  stage: Schema.Literals(["initialize", "notifications/initialized"]),
+  reason: Schema.Literals(["timeout", "transport", "gateway"]),
+  at: IsoDateTime,
+  expiresAt: IsoDateTime,
+});
+export type PeerSessionFailure = typeof PeerSessionFailure.Type;
+
 export const PeerLinkSummary = Schema.Struct({
   ...PeerLink.fields,
   status: PeerLinkStatus,
+  lastSessionFailure: Schema.optionalKey(PeerSessionFailure),
 });
 export type PeerLinkSummary = typeof PeerLinkSummary.Type;
 

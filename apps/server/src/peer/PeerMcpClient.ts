@@ -2,6 +2,7 @@ import {
   type EnvironmentId,
   OrchestratorMcpFailure,
   type PeerLinkError,
+  type PeerSessionFailure,
   type ProviderInteractionMode,
   type OrchestrationV2LinkedSender,
   type RuntimeMode,
@@ -192,11 +193,12 @@ const make = Effect.gen(function* () {
       },
     );
 
-  const openSession = Effect.fn("PeerMcpClient.openSession")(
-    function* (
-      { link, url, token }: PeerLinks.ResolvedPeerLink,
-      limitHeader: Record<string, string>,
-    ) {
+  const openSession = Effect.fn("PeerMcpClient.openSession")(function* (
+    { link, url, token, recordSession }: PeerLinks.ResolvedPeerLink,
+    limitHeader: Record<string, string>,
+  ) {
+    let stage: PeerSessionFailure["stage"] = "initialize";
+    const handshake = Effect.gen(function* () {
       const initialized = yield* post(
         url,
         token,
@@ -227,6 +229,7 @@ const make = Effect.gen(function* () {
         });
       }
       yield* recordLinkExpiry(link, initialized.headers);
+      stage = "notifications/initialized";
       const notified = yield* post(
         url,
         token,
@@ -237,17 +240,29 @@ const make = Effect.gen(function* () {
         return yield* new PeerGatewayError({ status: notified.status, toolRequestSent: false });
       }
       return sessionId;
-    },
+    });
     // Only the handshake is bounded: a forwarded tool call may wait for minutes.
-    (effect, { url }) =>
-      effect.pipe(
-        Effect.timeout(PeerLinks.probeTimeout(url)),
-        Effect.catchTags({
-          HttpClientError: (cause) => Effect.fail(new PeerSessionNotStarted({ cause })),
-          TimeoutError: (cause) => Effect.fail(new PeerSessionNotStarted({ cause })),
-        }),
-      ),
-  );
+    return yield* handshake.pipe(
+      Effect.timeout(PeerLinks.probeTimeout(url)),
+      Effect.tap(() => recordSession(null)),
+      Effect.tapError((error) => {
+        switch (error._tag) {
+          case "TimeoutError":
+            return recordSession({ stage, reason: "timeout" });
+          case "HttpClientError":
+            return recordSession({ stage, reason: "transport" });
+          case "PeerGatewayError":
+            return recordSession({ stage, reason: "gateway" });
+          default:
+            return Effect.void;
+        }
+      }),
+      Effect.catchTags({
+        HttpClientError: (cause) => Effect.fail(new PeerSessionNotStarted({ cause })),
+        TimeoutError: (cause) => Effect.fail(new PeerSessionNotStarted({ cause })),
+      }),
+    );
+  });
 
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
@@ -339,6 +354,8 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
+      // For a cached session, wait for an MCP reply. An HTTP 200 alone can be a proxy page.
+      if (existing !== undefined) yield* resolved.recordSession(null);
       if (body.error !== undefined) {
         return Result.fail(
           new OrchestratorMcpFailure({ code: "invalid_request", message: body.error.message }),

@@ -74,6 +74,7 @@ const layerFixedPeerLink = (
           url: "https://peer.example",
           token: "fixture",
           capabilities: box.capabilities,
+          recordSession: () => Effect.void,
         }),
       recordOutcome: () => Effect.void,
       recordExpiry: () => Effect.void,
@@ -379,7 +380,7 @@ it.effect.each([
     // Still the code RemoteDelegation follows again, unlike a revoked or expired link.
     expect(failed.code).toBe("orchestration_error");
     for (const said of failure.says) expect(failed.message).toMatch(said);
-    // A lost transport says nothing lasting about the link, so the listing stays clean.
+    // Transport failures never become the link's persistent lastError.
     expect(outcomes).toEqual([]);
   }),
 );

@@ -23,10 +23,13 @@ import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 import { McpSchema, McpServer } from "effect/ai";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
@@ -619,6 +622,76 @@ const failureOf = (result: McpSchema.CallToolResult) => {
   const text = result.content[0];
   return result.isError === true && text?.type === "text" ? JSON.parse(text.text) : undefined;
 };
+
+it.effect("a reachable link reports a session timeout until a remote read succeeds", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, b, seen } = yield* setupLinked("full-access");
+      const list = a.call("thread:laptop-full", "t3_environment_links", {});
+      const read = a.call("thread:laptop-full", "t3_thread_read", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+      });
+      const reachable = { status: "reachable", lastError: null };
+      expect((yield* list).structuredContent).toMatchObject({ links: [reachable] });
+      const probes = yield* Ref.get(b.probes);
+      const incoming = (yield* Ref.get(b.bearers)).length;
+
+      // Hold initialization before it reaches the peer. Descriptor GETs still go through.
+      const started = yield* Queue.unbounded<AbortSignal>();
+      const nativeFetch = yield* FetchHttpClient.Fetch;
+      const methods: string[] = [];
+      const stall: typeof nativeFetch = (input, init) => {
+        if (String(input) !== `${b.url}/mcp` || init?.method !== "POST") {
+          return nativeFetch(input, init);
+        }
+        const signal = init.signal;
+        if (!signal || !(init.body instanceof Uint8Array))
+          throw new Error("Expected a cancellable MCP request");
+        const { method }: { method: string } = JSON.parse(new TextDecoder().decode(init.body));
+        methods.push(method);
+        if (method !== "initialize") return nativeFetch(input, init);
+        return new Promise((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          Queue.offerUnsafe(started, signal);
+        });
+      };
+      const timeout = Effect.gen(function* () {
+        const pending = yield* read.pipe(
+          Effect.provideService(FetchHttpClient.Fetch, stall),
+          Effect.forkScoped,
+        );
+        const signal = yield* Queue.take(started);
+        expect(yield* Ref.get(b.probes)).toBeGreaterThan(probes);
+        yield* TestClock.adjust(PeerLinks.probeTimeout(b.url));
+        expect(failureOf(yield* Fiber.join(pending))).toMatchObject({
+          code: "orchestration_error",
+          message: PeerMcpClient.transportFailure.sessionNotStarted.message,
+        });
+        expect(signal.aborted).toBe(true);
+        expect((yield* Ref.get(b.bearers)).length).toBe(incoming);
+        expect((yield* Ref.get(seen)).reads).toHaveLength(0);
+        expect((yield* list).structuredContent).toMatchObject({
+          links: [{ ...reachable, lastSessionFailure: { stage: "initialize", reason: "timeout" } }],
+        });
+      });
+
+      // A successful descriptor alone cannot clear a warning. It expires without more traffic.
+      yield* timeout;
+      expect(methods).toEqual(["initialize"]);
+      yield* TestClock.adjust("5 minutes");
+      expect((yield* list).structuredContent).not.toHaveProperty("links.0.lastSessionFailure");
+
+      // A later successful read clears a fresh warning immediately on the same link.
+      yield* timeout;
+      expect((yield* read).isError).toBe(false);
+      expect((yield* Ref.get(seen)).reads).toHaveLength(1);
+      const recovered = yield* list;
+      expect(recovered.structuredContent).toMatchObject({ links: [reachable] });
+      expect(recovered.structuredContent).not.toHaveProperty("links.0.lastSessionFailure");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
 
 it.effect("an agent here works on a linked environment's threads within its own modes", () =>
   Effect.scoped(

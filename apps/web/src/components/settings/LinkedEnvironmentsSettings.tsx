@@ -742,21 +742,28 @@ export function LinkEnvironmentDialog({
 
 /** What a link's health means for the user, in a sentence. */
 export function peerLinkStatusText(health: PeerLinkHealth, gt: ReturnType<typeof useGT>): string {
-  return health.kind === "expired"
-    ? gt`Expired. Link it again with a new pairing code.`
-    : health.kind === "unreachable"
-      ? (health.detail ?? gt`Not answering right now.`)
-      : health.kind === "failing"
-        ? health.detail
-        : health.expiresInDays !== null
-          ? gt`${plural(
-              { days: health.expiresInDays },
-              {
-                one: part`Expires in ${{ days: health.expiresInDays }} day. Link it again to renew.`,
-                other: part`Expires in ${{ days: health.expiresInDays }} days. Link it again to renew.`,
-              },
-            )}`
-          : gt`Reachable`;
+  const status =
+    health.kind === "expired"
+      ? gt`Expired. Link it again with a new pairing code.`
+      : health.kind === "unreachable"
+        ? (health.detail ?? gt`Not answering right now.`)
+        : health.kind === "failing"
+          ? health.detail
+          : health.expiresInDays !== null
+            ? gt`${plural(
+                { days: health.expiresInDays },
+                {
+                  one: part`Expires in ${{ days: health.expiresInDays }} day. Link it again to renew.`,
+                  other: part`Expires in ${{ days: health.expiresInDays }} days. Link it again to renew.`,
+                },
+              )}`
+            : gt`Reachable`;
+  if (health.kind !== "reachable" || !health.lastSessionFailure) return status;
+  const warning =
+    health.lastSessionFailure.reason === "timeout"
+      ? gt`The last remote session timed out during startup.`
+      : gt`The last remote session failed to start.`;
+  return `${status} · ${warning}`;
 }
 
 /** Forgets `link` from `environmentId` after the user confirms. */
